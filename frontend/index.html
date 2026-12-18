@@ -49,14 +49,15 @@
           </div>
         </div>
 
-        <!-- calendar -->
-        <button id="calendar-btn" class="btn btn-ghost" title="planner: forecast and weekly calendar">Planner</button>
+        <!-- primary navigation: the calendar is the main workspace -->
+        <nav class="primary-nav" aria-label="main">
+          <button id="calendar-btn" class="nav-link" type="button" title="your week: tasks, deadlines and workload">Calendar</button>
+          <button id="overview-btn" class="nav-link" type="button" title="semester overview and your terms">Overview</button>
+          <button id="progress-btn" class="nav-link" type="button" title="term progress">Progress</button>
+        </nav>
 
-        <!-- progress -->
-        <button id="progress-btn" class="btn btn-ghost" title="term progress">Progress</button>
-
-        <!-- schedule -->
-        <button id="schedule-btn" class="btn btn-ghost" title="my weekly schedule">Schedule</button>
+        <!-- schedule (weekly commitments) -->
+        <button id="schedule-btn" class="btn btn-ghost btn-sm" type="button" title="my weekly commitments">Schedule</button>
 
         <!-- profile -->
         <div class="dropdown-wrap" id="profile-menu-wrap">
@@ -84,7 +85,8 @@
       <div class="mobile-nav-term">
         <select id="mobile-term-select" class="term-select"></select>
       </div>
-      <button id="mobile-calendar-btn" class="mobile-nav-item">Planner</button>
+      <button id="mobile-calendar-btn" class="mobile-nav-item">Calendar</button>
+      <button id="mobile-overview-btn" class="mobile-nav-item">Overview</button>
       <button id="mobile-progress-btn" class="mobile-nav-item">Progress</button>
       <button id="mobile-schedule-btn" class="mobile-nav-item">Schedule</button>
       <div class="mobile-nav-divider"></div>
@@ -132,19 +134,29 @@
 
       <!-- ── calendar ── -->
       <div id="view-calendar" class="hidden">
-        <div class="section-header">
-          <h2 id="cal-heading">Planner</h2>
-        </div>
-        <div id="planner-top" class="planner-top"></div>
-        <div class="cal-week-bar">
-          <div id="cal-week-label" class="cal-week-label"></div>
+        <div class="cal-toolbar">
+          <div class="cal-toolbar-title">
+            <h2 id="cal-heading">Calendar</h2>
+            <div id="cal-week-label" class="cal-week-label" aria-live="polite"></div>
+          </div>
           <div class="cal-controls">
-            <button id="cal-prev-btn" class="btn btn-ghost btn-sm" aria-label="previous week">‹ Prev</button>
-            <button id="cal-today-btn" class="btn btn-ghost btn-sm">Today</button>
-            <button id="cal-next-btn" class="btn btn-ghost btn-sm" aria-label="next week">Next ›</button>
+            <button id="cal-prev-btn" class="btn btn-ghost btn-sm btn-square" type="button" aria-label="previous week" title="previous week (←)">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg>
+            </button>
+            <button id="cal-today-btn" class="btn btn-ghost btn-sm" type="button">Today</button>
+            <button id="cal-next-btn" class="btn btn-ghost btn-sm btn-square" type="button" aria-label="next week" title="next week (→)">
+              <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+            </button>
           </div>
         </div>
-        <div id="cal-grid" class="cal-grid"></div>
+        <div id="planner-top" class="planner-top"></div>
+        <div class="cal-layout">
+          <div class="cal-main">
+            <div id="cal-grid" class="cal-grid"></div>
+          </div>
+          <aside id="planner-rail" class="planner-rail" aria-label="planning"></aside>
+        </div>
+        <section id="planner-forecast" class="planner-forecast" aria-label="assessment forecast"></section>
       </div>
 
       <!-- ── profile ── -->
@@ -386,6 +398,10 @@
         <button class="modal-close" id="cancel-task-btn">✕</button>
       </div>
       <div class="modal-body">
+        <label id="task-project-field" class="hidden">Assessment
+          <select id="task-project-input"></select>
+          <span id="task-project-hint" class="muted small hidden">No open assessments in this term yet — add one from a course first.</span>
+        </label>
         <label>Description <input type="text" id="task-title-input" placeholder="e.g. Complete problem 2a–2c" /></label>
         <label>Estimated time (min) <input type="number" id="task-minutes-input" min="1" placeholder="30" /></label>
         <label>Planned for <input type="date" id="task-due-input" /></label>

@@ -22,6 +22,7 @@ import {
   refreshPlanner, getForecast,
 } from "./planner.js";
 import { renderPracticeTab } from "./diagnostics.js";
+import { loadEventData, buildDaySchedule, openAddMenu } from "./events.js";
 import { logSession, renderSessionFollowUp, renderInsights } from "./insights.js";
 import { renderHomeOverview } from "./home.js";
 
@@ -1541,6 +1542,7 @@ function addScheduleBlockRow(block = {}) {
   row.className = "schedule-block-row";
 
   const daySelect = document.createElement("select");
+  daySelect.setAttribute("aria-label", "Day");
   DAYS.forEach((d, i) => {
     const opt = document.createElement("option");
     opt.value = i;
@@ -1552,20 +1554,25 @@ function addScheduleBlockRow(block = {}) {
   const startInput = document.createElement("input");
   startInput.type = "time";
   startInput.value = block.startTime || "09:00";
+  startInput.setAttribute("aria-label", "Start time");
 
   const endInput = document.createElement("input");
   endInput.type = "time";
   endInput.value = block.endTime || "11:00";
+  endInput.setAttribute("aria-label", "End time");
 
   const labelInput = document.createElement("input");
   labelInput.type = "text";
   labelInput.placeholder = "label (e.g. COMP 307)";
   labelInput.value = block.label || "";
+  labelInput.setAttribute("aria-label", "Label");
 
   const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
   removeBtn.className = "remove-block-btn";
   removeBtn.textContent = "✕";
   removeBtn.title = "remove";
+  removeBtn.setAttribute("aria-label", "Remove this commitment");
   removeBtn.addEventListener("click", () => row.remove());
 
   row.appendChild(daySelect);
@@ -1593,6 +1600,23 @@ saveScheduleBtn.addEventListener("click", async () => {
     };
   });
 
+  // every commitment needs both times, ending after it starts ("HH:MM" compares as text)
+  let firstInvalid = null;
+  rows.forEach((row, i) => {
+    row.querySelector(".schedule-row-error")?.remove();
+    const b = blocks[i];
+    const bad = !b.startTime || !b.endTime || b.endTime <= b.startTime;
+    row.classList.toggle("invalid", bad);
+    if (bad) {
+      const msg = document.createElement("p");
+      msg.className = "schedule-row-error";
+      msg.textContent = !b.startTime || !b.endTime ? "Add a start and end time." : "End time must be after the start time.";
+      row.appendChild(msg);
+      firstInvalid ??= row;
+    }
+  });
+  if (firstInvalid) { firstInvalid.querySelector('input[type="time"]').focus(); return; }
+
   saveScheduleBtn.disabled = true;
   try {
     await api("/schedule", {
@@ -1600,6 +1624,8 @@ saveScheduleBtn.addEventListener("click", async () => {
       body: JSON.stringify({ blocks }),
     });
     scheduleModal.classList.add("hidden");
+    // commitments change free time and appear on the calendar
+    refreshPlanner(true);
   } catch (err) {
     alert(`couldn't save schedule: ${err.message}`);
   } finally {
@@ -2366,6 +2392,7 @@ async function loadCalendar() {
     const [data] = await Promise.all([
       api(`/calendar${termId ? `?termId=${termId}` : ""}`),
       loadForecast(termId).catch(() => null),
+      loadEventData(termId),
     ]);
     calTasks = data.tasks;
     setDeadlines(data.deadlines);
@@ -2386,6 +2413,10 @@ async function loadCalendar() {
 // the planner rail reads the calendar's tasks (unscheduled + overdue lists)
 setCalendarTaskSource(() => calTasks);
 nav.editTask = (task) => openTaskModal(task, { fromCalendar: true });
+nav.addTaskOn = (date) => openTaskModal(null, { fromCalendar: true, date });
+nav.openSchedule = () => scheduleBtn.click();
+// events change free time, so the forecast (and capacity bars) must be recomputed
+nav.onEventsChanged = () => { renderCalendar(); refreshPlanner(); };
 
 function getWeekStart(date) {
   const d = new Date(date);
@@ -2471,26 +2502,34 @@ function renderCalendar() {
     const addBtn = document.createElement("button");
     addBtn.type = "button";
     addBtn.className = "cal-day-add";
-    addBtn.setAttribute("aria-label", `Add a task on ${longLabel}`);
-    addBtn.title = "Add a task";
+    addBtn.setAttribute("aria-label", `Add a task or event on ${longLabel}`);
+    addBtn.setAttribute("aria-haspopup", "menu");
+    addBtn.setAttribute("aria-expanded", "false");
+    addBtn.title = "Add a task or event";
     addBtn.appendChild(icon("plus"));
-    addBtn.addEventListener("click", () => openTaskModal(null, { fromCalendar: true, date: dayStr }));
+    addBtn.addEventListener("click", () => openAddMenu(addBtn, dayStr));
 
     header.append(dateWrap, addBtn);
     col.appendChild(header);
     col.appendChild(buildDayInfo(dayStr));
+    // fixed-time items (weekly commitments + events) sit above the day's tasks
+    const schedule = buildDaySchedule(dayStr, day.getDay());
+    if (schedule) col.appendChild(schedule);
 
     const tasksEl = document.createElement("div");
     tasksEl.className = "cal-tasks";
 
     if (dayTasks.length === 0) {
-      const empty = document.createElement("button");
-      empty.type = "button";
-      empty.className = "cal-empty";
-      empty.textContent = "Nothing planned";
-      empty.setAttribute("aria-label", `Nothing planned — add a task on ${longLabel}`);
-      empty.addEventListener("click", () => openTaskModal(null, { fromCalendar: true, date: dayStr }));
-      tasksEl.appendChild(empty);
+      if (!schedule) {
+        const empty = document.createElement("button");
+        empty.type = "button";
+        empty.className = "cal-empty";
+        empty.textContent = "Nothing planned";
+        empty.setAttribute("aria-label", `Nothing planned — add a task or event on ${longLabel}`);
+        empty.setAttribute("aria-haspopup", "menu");
+        empty.addEventListener("click", () => openAddMenu(empty, dayStr));
+        tasksEl.appendChild(empty);
+      }
     } else {
       for (const task of dayTasks) {
         tasksEl.appendChild(buildCalTaskPill(task));

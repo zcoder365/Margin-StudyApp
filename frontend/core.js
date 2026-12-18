@@ -208,6 +208,7 @@ const ICON_PATHS = {
   diamond: "M8 2.5 13.5 8 8 13.5 2.5 8Z",
   alert: "M8 5v3.5M8 11h.01M7.13 2.5 1.5 12.5a1 1 0 0 0 .87 1.5h11.26a1 1 0 0 0 .87-1.5L8.87 2.5a1 1 0 0 0-1.74 0Z",
   inbox: "M2 9h3.5l1 2h3l1-2H14M2 9l2-5.5h8L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z",
+  repeat: "M11 2.5 13 4.5 11 6.5M3 7.5V6.5a2 2 0 0 1 2-2h8M5 13.5 3 11.5 5 9.5M13 8.5v1a2 2 0 0 1-2 2H3",
 };
 export function icon(name, cls = "") {
   const ns = "http://www.w3.org/2000/svg";

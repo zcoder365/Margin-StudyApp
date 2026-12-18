@@ -111,14 +111,20 @@ def normalize_availability(raw):
 
 
 def _busy_intervals(day, busy_blocks):
+    """busy (start, end) minutes on `day`. a block is either weekly ({day: 0–6, …},
+    from the weekly schedule) or dated ({date: YYYY-MM-DD, …}, from a one-off event)."""
     wd = day.weekday()
     out = []
     for b in busy_blocks or []:
-        try:
-            if int(b.get("day")) != wd:
+        if b.get("date"):
+            if b["date"] != day.isoformat():
                 continue
-        except (TypeError, ValueError):
-            continue
+        else:
+            try:
+                if int(b.get("day")) != wd:
+                    continue
+            except (TypeError, ValueError):
+                continue
         s, e = parse_hhmm(b.get("startTime")), parse_hhmm(b.get("endTime"))
         if s is None or e is None or e <= s:
             continue
@@ -486,7 +492,8 @@ def detect_risks(today, rows, days, tasks, availability, busy_blocks, calibratio
             f"Across {calibration['n']} finished tasks, work took about {calibration['median']}× the estimate. Turn on estimate adjustment to plan with that in mind.",
             calibration["factor"], [], ["enable_calibration"]))
 
-    if not busy_blocks:
+    # only the recurring weekly schedule counts here — one-off events don't make a week realistic
+    if not any(not b.get("date") for b in busy_blocks or []):
         risks.append(_risk(
             "no_schedule", "unrealistic_assumption", "low",
             "Your weekly schedule is empty",

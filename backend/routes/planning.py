@@ -23,6 +23,7 @@ from core import (
 )
 from services import workload as wl
 from services import recovery as rc
+from services import events as ev
 
 bp = Blueprint("planning", __name__)
 
@@ -82,6 +83,8 @@ def load_inputs(uid, term_id):
 
     sched = user_doc(uid).collection("schedule").document("weekly").get()
     busy = (sched.to_dict() or {}).get("blocks", []) if sched.exists else []
+    # timed one-off events take time too; they're dated, so they only affect their own day
+    busy = busy + ev.busy_blocks_from_events(stream_dicts(user_doc(uid).collection("events")))
     av_snap = _planning(uid, "availability").get()
     availability, _ = wl.normalize_availability(av_snap.to_dict() if av_snap.exists else {})
     return {"courses": courses, "assessments": assessments, "tasks": tasks, "busy": busy, "availability": availability}

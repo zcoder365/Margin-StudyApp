@@ -180,7 +180,13 @@ export function el(spec, props = {}, ...children) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
-    else if (k === "style" && typeof v === "object") Object.assign(node.style, v);
+    else if (k === "style" && typeof v === "object") {
+      // custom properties ("--task-color") need setProperty; plain assignment ignores them
+      for (const [prop, val] of Object.entries(v)) {
+        if (prop.startsWith("--")) node.style.setProperty(prop, val);
+        else node.style[prop] = val;
+      }
+    }
     else if (k === "dataset") Object.assign(node.dataset, v);
     else if (k === "class") node.className += ` ${v}`;
     else if (k in node && typeof v !== "string") node[k] = v;
@@ -191,6 +197,29 @@ export function el(spec, props = {}, ...children) {
     node.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
   }
   return node;
+}
+
+// small inline icon set (16×16, stroke-based, inherits currentColor) so the
+// interface uses one consistent icon family instead of text glyphs
+const ICON_PATHS = {
+  plus: "M8 3.5v9M3.5 8h9",
+  check: "m3.5 8.5 3 3 6-7",
+  flag: "M4 14V2.5M4 3h7.5l-1.75 2.75L11.5 8.5H4",
+  diamond: "M8 2.5 13.5 8 8 13.5 2.5 8Z",
+  alert: "M8 5v3.5M8 11h.01M7.13 2.5 1.5 12.5a1 1 0 0 0 .87 1.5h11.26a1 1 0 0 0 .87-1.5L8.87 2.5a1 1 0 0 0-1.74 0Z",
+  inbox: "M2 9h3.5l1 2h3l1-2H14M2 9l2-5.5h8L14 9v3.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z",
+  repeat: "M11 2.5 13 4.5 11 6.5M3 7.5V6.5a2 2 0 0 1 2-2h8M5 13.5 3 11.5 5 9.5M13 8.5v1a2 2 0 0 1-2 2H3",
+};
+export function icon(name, cls = "") {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", `icon${cls ? ` ${cls}` : ""}`);
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", ICON_PATHS[name] || "");
+  svg.appendChild(path);
+  return svg;
 }
 
 export function clear(node) {

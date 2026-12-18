@@ -32,7 +32,19 @@ BACKEND_PID=$!
 # ── start frontend ───────────────────────────────────────────────────────────
 echo "starting frontend on http://localhost:3000 ..."
 cd "$ROOT/frontend"
-python3 -m http.server 3000 --bind 127.0.0.1 > /dev/null 2>&1 &
+# like `python3 -m http.server`, but tells the browser to recheck every file
+# (Cache-Control: no-cache) so edited JS/CSS is never served from a stale cache
+python3 - > /dev/null 2>&1 <<'PY' &
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+class NoCacheHandler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+ThreadingHTTPServer(("127.0.0.1", 3000), partial(NoCacheHandler, directory=".")).serve_forever()
+PY
 FRONTEND_PID=$!
 
 # ── open browser (after a short pause for servers to start) ─────────────────

@@ -21,6 +21,7 @@ from routes.documents import bp as documents_bp, store_document, delete_document
 from routes.planning import bp as planning_bp  # noqa: E402
 from routes.diagnostics import bp as diagnostics_bp  # noqa: E402
 from routes.feedback import bp as feedback_bp  # noqa: E402
+from routes.events import bp as events_bp  # noqa: E402
 
 log = logging.getLogger("margin")
 
@@ -41,6 +42,7 @@ app.register_blueprint(documents_bp)
 app.register_blueprint(planning_bp)
 app.register_blueprint(diagnostics_bp)
 app.register_blueprint(feedback_bp)
+app.register_blueprint(events_bp)
 
 
 @app.errorhandler(413)

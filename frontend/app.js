@@ -13,11 +13,16 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
 import {
   auth, provider, api, apiBlob, nav, formatDate, daysUntil, formatMinutes, toISODate, tabs, toast,
+  errorBox, icon,
 } from "./core.js";
 import { renderCourseDocuments, stopDocumentPolling } from "./documents.js";
 import { renderAssessmentOverview, loadStoredPdf } from "./assessment.js";
-import { loadForecast, renderPlannerTop, buildDayInfo, setDeadlines, refreshPlanner } from "./planner.js";
+import {
+  loadForecast, renderPlannerTop, renderPlannerRail, buildDayInfo, setDeadlines, setCalendarTaskSource,
+  refreshPlanner, getForecast,
+} from "./planner.js";
 import { renderPracticeTab } from "./diagnostics.js";
+import { loadEventData, buildDaySchedule, openAddMenu } from "./events.js";
 import { logSession, renderSessionFollowUp, renderInsights } from "./insights.js";
 import { renderHomeOverview } from "./home.js";
 
@@ -167,13 +172,36 @@ const viewReview      = document.getElementById("view-review");
 const viewDiagnostic  = document.getElementById("view-diagnostic");
 const VIEWS = { home: viewHome, dashboard: viewDashboard, course: viewCourse, assignment: viewAssignment, grades: viewGrades, profile: viewProfile, calendar: viewCalendar, progress: viewProgress, review: viewReview, diagnostic: viewDiagnostic };
 
+// which primary-nav button represents each top-level view (for aria-current)
+const NAV_FOR_VIEW = { calendar: "calendar-btn", home: "overview-btn", progress: "progress-btn" };
+const appMain = document.querySelector(".app-main");
+
 function showView(name) {
   for (const [key, el] of Object.entries(VIEWS)) {
     el.classList.toggle("hidden", key !== name);
   }
   if (name !== "course") stopDocumentPolling();
+  // the calendar needs room for seven day columns plus the planning rail
+  appMain.classList.toggle("app-main-wide", name === "calendar");
+  for (const [view, id] of Object.entries(NAV_FOR_VIEW)) {
+    const btn = document.getElementById(id);
+    if (view === name) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  }
   renderBreadcrumb(name);
   window.scrollTo(0, 0);
+}
+
+// calendar-first: the calendar is the default workspace once a term exists;
+// without one, the overview (with onboarding) is the only useful place to start
+async function goToDefaultView() {
+  if (state.currentTermId) {
+    showView("calendar");
+    await loadCalendar();
+  } else {
+    showView("home");
+    await loadHome();
+  }
 }
 
 // bridge for the feature modules
@@ -246,18 +274,18 @@ function renderBreadcrumb(view) {
 
   if (view === "home") return;
   if (view === "profile")  { breadcrumb.append(sep(), crumbCurrent("profile")); return; }
-  if (view === "calendar") { breadcrumb.append(sep(), crumbCurrent("planner")); return; }
+  if (view === "calendar") { breadcrumb.append(sep(), crumbCurrent("calendar")); return; }
   if (view === "progress") { breadcrumb.append(sep(), crumbCurrent("progress")); return; }
 
   if (view === "dashboard") {
-    breadcrumb.append(sep(), crumbLink("home", goHome));
+    breadcrumb.append(sep(), crumbLink("overview", goHome));
     if (state.currentTerm) breadcrumb.append(sep(), crumbCurrent(state.currentTerm.name));
     return;
   }
 
   if (view === "course" && state.currentCourse) {
     breadcrumb.append(
-      sep(), crumbLink("home", goHome),
+      sep(), crumbLink("overview", goHome),
       sep(), crumbLink(state.currentTerm?.name || "term", goTerm),
       sep(), crumbCurrent(state.currentCourse.name),
     );
@@ -266,7 +294,7 @@ function renderBreadcrumb(view) {
 
   if (view === "grades" && state.currentCourse) {
     breadcrumb.append(
-      sep(), crumbLink("home", goHome),
+      sep(), crumbLink("overview", goHome),
       sep(), crumbLink(state.currentTerm?.name || "term", goTerm),
       sep(), crumbLink(state.currentCourse.name, () => { showView("course"); loadAssignments(state.currentCourse.id); }),
       sep(), crumbCurrent("grade calculator"),
@@ -276,7 +304,7 @@ function renderBreadcrumb(view) {
 
   if (view === "diagnostic" && state.currentCourse) {
     breadcrumb.append(
-      sep(), crumbLink("home", goHome),
+      sep(), crumbLink("overview", goHome),
       sep(), crumbLink(state.currentTerm?.name || "term", goTerm),
       sep(), crumbLink(state.currentCourse.name, () => openCourse(state.currentCourse, "practice")),
       sep(), crumbCurrent("diagnostic"),
@@ -286,7 +314,7 @@ function renderBreadcrumb(view) {
 
   if (view === "review" && state.currentCourse) {
     breadcrumb.append(
-      sep(), crumbLink("home", goHome),
+      sep(), crumbLink("overview", goHome),
       sep(), crumbLink(state.currentTerm?.name || "term", goTerm),
       sep(), crumbLink(state.currentCourse.name, () => openCourse(state.currentCourse, "documents")),
       sep(), crumbCurrent("review document"),
@@ -296,7 +324,7 @@ function renderBreadcrumb(view) {
 
   if (view === "assignment" && state.currentCourse && state.currentProject) {
     breadcrumb.append(
-      sep(), crumbLink("home", goHome),
+      sep(), crumbLink("overview", goHome),
       sep(), crumbLink(state.currentTerm?.name || "term", goTerm),
       sep(), crumbLink(state.currentCourse.name, () => { showView("course"); loadAssignments(state.currentCourse.id); }),
       sep(), crumbCurrent(state.currentProject.title),
@@ -369,6 +397,9 @@ function syncMobileTermSelect(terms, currentTermId) {
 document.getElementById("mobile-calendar-btn").addEventListener("click", () => {
   document.getElementById("calendar-btn").click(); closeMobileNav();
 });
+document.getElementById("mobile-overview-btn").addEventListener("click", () => {
+  document.getElementById("overview-btn").click(); closeMobileNav();
+});
 document.getElementById("mobile-progress-btn").addEventListener("click", () => {
   document.getElementById("progress-btn").click(); closeMobileNav();
 });
@@ -429,9 +460,8 @@ onAuthStateChanged(auth, async (user) => {
       applyTheme(state.darkMode);
       calWeekStart = getWeekStart(new Date());
 
-      showView("home");
       await loadTerms();
-      await loadHome();
+      await goToDefaultView();
     } catch (err) {
       console.error("init failed:", err);
       alert(`oops: ${err.message}`);
@@ -445,9 +475,10 @@ onAuthStateChanged(auth, async (user) => {
 
 
 // ---------------------------------------------------------------------------
-// logo → home
+// logo → default workspace (calendar), overview → semester overview + terms
 // ---------------------------------------------------------------------------
-document.getElementById("logo-btn").addEventListener("click", () => {
+document.getElementById("logo-btn").addEventListener("click", () => goToDefaultView());
+document.getElementById("overview-btn").addEventListener("click", () => {
   showView("home");
   loadHome();
 });
@@ -642,10 +673,11 @@ termSelect.addEventListener("change", async () => {
   try {
     await api(`/terms/${termId}`, { method: "PATCH", body: JSON.stringify({ setAsCurrent: true }) });
     state.currentTermId = termId;
-    // refresh other views if open
+    // the calendar and progress views are term-wide, so they stay open and
+    // reload for the new term; any other view moves to the term's courses
+    if (!viewCalendar.classList.contains("hidden")) { await loadCalendar(); return; }
+    if (!viewProgress.classList.contains("hidden")) { await loadProgress(); return; }
     if (!viewHome.classList.contains("hidden")) await loadHome();
-    if (!viewCalendar.classList.contains("hidden")) await loadCalendar();
-    if (!viewProgress.classList.contains("hidden")) await loadProgress();
   } catch (err) {
     console.error("failed to set current term:", err);
   }
@@ -1364,6 +1396,30 @@ let taskModalFromCalendar = false;
 const taskPinnedInput = document.getElementById("task-pinned-input");
 const taskDepsInput   = document.getElementById("task-deps-input");
 const taskDepsField   = document.getElementById("task-deps-field");
+const taskProjectField = document.getElementById("task-project-field");
+const taskProjectInput = document.getElementById("task-project-input");
+const taskProjectHint  = document.getElementById("task-project-hint");
+
+// creating a task from the calendar: pick which assessment it belongs to
+// (from the term forecast), defaulting to the assessment that's open, if any
+function fillTaskProjectPicker() {
+  const open = (getForecast()?.assessments || [])
+    .filter(a => a.status !== "done")
+    .sort((a, b) => (a.courseName || "").localeCompare(b.courseName || "") || (a.dueDate || "9999").localeCompare(b.dueDate || "9999"));
+  taskProjectInput.innerHTML = "";
+  for (const a of open) {
+    const opt = document.createElement("option");
+    opt.value = a.id;
+    opt.textContent = a.courseName ? `${a.courseName} — ${a.title}` : a.title;
+    taskProjectInput.appendChild(opt);
+  }
+  if (state.currentProject && open.some(a => a.id === state.currentProject.id)) {
+    taskProjectInput.value = state.currentProject.id;
+  }
+  taskProjectInput.classList.toggle("hidden", open.length === 0);
+  taskProjectHint.classList.toggle("hidden", open.length > 0);
+  saveTaskBtn.disabled = open.length === 0;
+}
 
 function openTaskModal(task = null, opts = {}) {
   editingTaskId = task ? task.id : null;
@@ -1386,6 +1442,10 @@ function openTaskModal(task = null, opts = {}) {
     taskDepsInput.appendChild(opt);
   }
   taskDepsField.classList.toggle("hidden", siblings.length === 0);
+  const pickProject = taskModalFromCalendar && !task;
+  taskProjectField.classList.toggle("hidden", !pickProject);
+  saveTaskBtn.disabled = false;
+  if (pickProject) fillTaskProjectPicker();
   taskModal.classList.remove("hidden");
   taskTitleInput.focus();
 }
@@ -1396,8 +1456,11 @@ cancelTaskBtn.addEventListener("click", () => taskModal.classList.add("hidden"))
 saveTaskBtn.addEventListener("click", async () => {
   const title = taskTitleInput.value.trim();
   if (!title) { alert("give the task a description 💛"); return; }
-  // editing works from anywhere; creating needs an open assessment to attach the task to
-  if (!editingTaskId && !state.currentProject) { alert("open an assessment first to add a task to it 💛"); return; }
+  // editing works from anywhere; creating needs an assessment to attach the task to —
+  // the open one, or the one picked in the calendar's assessment field
+  const pickingProject = !taskProjectField.classList.contains("hidden");
+  const projectId = pickingProject ? taskProjectInput.value : state.currentProject?.id;
+  if (!editingTaskId && !projectId) { alert("open an assessment first to add a task to it 💛"); return; }
 
   saveTaskBtn.disabled = true;
   try {
@@ -1420,11 +1483,10 @@ saveTaskBtn.addEventListener("click", async () => {
       const calIdx = calTasks.findIndex(t => t.id === editingTaskId);
       if (calIdx !== -1) calTasks[calIdx] = { ...calTasks[calIdx], ...updated };
     } else {
-      if (!state.currentProject) { alert("open an assignment first to add a task 💛"); return; }
       const task = await api("/tasks", {
         method: "POST",
         body: JSON.stringify({
-          projectId: state.currentProject.id,
+          projectId,
           title,
           estimatedMinutes: parseInt(taskMinutesInput.value) || 30,
           dueDate: taskDueInput.value || null,
@@ -1432,8 +1494,12 @@ saveTaskBtn.addEventListener("click", async () => {
           dependsOn: [...taskDepsInput.selectedOptions].map(o => o.value),
         }),
       });
-      state.tasks.push(task);
-      if (taskModalFromCalendar) calTasks.push(task);
+      if (projectId === state.currentProject?.id) state.tasks.push(task);
+      if (taskModalFromCalendar) {
+        // match the course details the /calendar endpoint adds, so the new pill is coloured
+        const a = (getForecast()?.assessments || []).find(x => x.id === projectId);
+        calTasks.push({ ...task, courseName: a?.courseName || "", courseColor: a?.courseColor || "#ccc", projectTitle: a?.title || "" });
+      }
     }
     taskModal.classList.add("hidden");
     if (taskModalFromCalendar) {
@@ -1476,6 +1542,7 @@ function addScheduleBlockRow(block = {}) {
   row.className = "schedule-block-row";
 
   const daySelect = document.createElement("select");
+  daySelect.setAttribute("aria-label", "Day");
   DAYS.forEach((d, i) => {
     const opt = document.createElement("option");
     opt.value = i;
@@ -1487,20 +1554,25 @@ function addScheduleBlockRow(block = {}) {
   const startInput = document.createElement("input");
   startInput.type = "time";
   startInput.value = block.startTime || "09:00";
+  startInput.setAttribute("aria-label", "Start time");
 
   const endInput = document.createElement("input");
   endInput.type = "time";
   endInput.value = block.endTime || "11:00";
+  endInput.setAttribute("aria-label", "End time");
 
   const labelInput = document.createElement("input");
   labelInput.type = "text";
   labelInput.placeholder = "label (e.g. COMP 307)";
   labelInput.value = block.label || "";
+  labelInput.setAttribute("aria-label", "Label");
 
   const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
   removeBtn.className = "remove-block-btn";
   removeBtn.textContent = "✕";
   removeBtn.title = "remove";
+  removeBtn.setAttribute("aria-label", "Remove this commitment");
   removeBtn.addEventListener("click", () => row.remove());
 
   row.appendChild(daySelect);
@@ -1528,6 +1600,23 @@ saveScheduleBtn.addEventListener("click", async () => {
     };
   });
 
+  // every commitment needs both times, ending after it starts ("HH:MM" compares as text)
+  let firstInvalid = null;
+  rows.forEach((row, i) => {
+    row.querySelector(".schedule-row-error")?.remove();
+    const b = blocks[i];
+    const bad = !b.startTime || !b.endTime || b.endTime <= b.startTime;
+    row.classList.toggle("invalid", bad);
+    if (bad) {
+      const msg = document.createElement("p");
+      msg.className = "schedule-row-error";
+      msg.textContent = !b.startTime || !b.endTime ? "Add a start and end time." : "End time must be after the start time.";
+      row.appendChild(msg);
+      firstInvalid ??= row;
+    }
+  });
+  if (firstInvalid) { firstInvalid.querySelector('input[type="time"]').focus(); return; }
+
   saveScheduleBtn.disabled = true;
   try {
     await api("/schedule", {
@@ -1535,6 +1624,8 @@ saveScheduleBtn.addEventListener("click", async () => {
       body: JSON.stringify({ blocks }),
     });
     scheduleModal.classList.add("hidden");
+    // commitments change free time and appear on the calendar
+    refreshPlanner(true);
   } catch (err) {
     alert(`couldn't save schedule: ${err.message}`);
   } finally {
@@ -2301,6 +2392,7 @@ async function loadCalendar() {
     const [data] = await Promise.all([
       api(`/calendar${termId ? `?termId=${termId}` : ""}`),
       loadForecast(termId).catch(() => null),
+      loadEventData(termId),
     ]);
     calTasks = data.tasks;
     setDeadlines(data.deadlines);
@@ -2313,8 +2405,18 @@ async function loadCalendar() {
     }
   } catch (err) {
     console.error("failed to load calendar:", err);
+    calGrid.innerHTML = "";
+    calGrid.appendChild(errorBox(`Couldn't load your calendar: ${err.message}`, loadCalendar));
   }
 }
+
+// the planner rail reads the calendar's tasks (unscheduled + overdue lists)
+setCalendarTaskSource(() => calTasks);
+nav.editTask = (task) => openTaskModal(task, { fromCalendar: true });
+nav.addTaskOn = (date) => openTaskModal(null, { fromCalendar: true, date });
+nav.openSchedule = () => scheduleBtn.click();
+// events change free time, so the forecast (and capacity bars) must be recomputed
+nav.onEventsChanged = () => { renderCalendar(); refreshPlanner(); };
 
 function getWeekStart(date) {
   const d = new Date(date);
@@ -2339,12 +2441,15 @@ function renderCalendar() {
     `${weekEnd.toLocaleDateString("en-US", { ...fmtOpts, year: "numeric" })}`;
 
   calGrid.innerHTML = "";
+  let todayCol = null;
 
   for (let i = 0; i < 7; i++) {
     const day = new Date(calWeekStart);
     day.setDate(day.getDate() + i);
     const dayStr = toISODate(day);
     const isToday = day.getTime() === today.getTime();
+    const isWeekend = day.getDay() === 0 || day.getDay() === 6;
+    const longLabel = day.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
 
     const dayTasks = calTasks
       .filter(t => t.dueDate && t.dueDate.slice(0, 10) === dayStr)
@@ -2356,8 +2461,11 @@ function renderCalendar() {
       });
 
     const col = document.createElement("div");
-    col.className = `cal-day${isToday ? " today" : ""}`;
+    col.className = `cal-day${isToday ? " today" : ""}${isWeekend ? " weekend" : ""}`;
     col.dataset.date = dayStr;
+    col.setAttribute("role", "group");
+    col.setAttribute("aria-label", isToday ? `${longLabel} (today)` : longLabel);
+    if (isToday) todayCol = col;
 
     col.addEventListener("dragover", (e) => {
       e.preventDefault();
@@ -2377,28 +2485,51 @@ function renderCalendar() {
     const header = document.createElement("div");
     header.className = "cal-day-header";
 
-    const dayName = document.createElement("div");
+    const dateWrap = document.createElement("div");
+    dateWrap.className = "cal-day-date";
+
+    const dayName = document.createElement("span");
     dayName.className = "cal-day-name";
     dayName.textContent = (state.weekStartDay === 1 ? CAL_DAYS_FROM_MON : CAL_DAYS_FROM_SUN)[i];
 
-    const dayNum = document.createElement("div");
+    const dayNum = document.createElement("span");
     dayNum.className = "cal-day-num";
     dayNum.textContent = day.getDate();
+    if (isToday) dayNum.setAttribute("aria-current", "date");
 
-    header.appendChild(dayName);
-    header.appendChild(dayNum);
+    dateWrap.append(dayName, dayNum);
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "cal-day-add";
+    addBtn.setAttribute("aria-label", `Add a task or event on ${longLabel}`);
+    addBtn.setAttribute("aria-haspopup", "menu");
+    addBtn.setAttribute("aria-expanded", "false");
+    addBtn.title = "Add a task or event";
+    addBtn.appendChild(icon("plus"));
+    addBtn.addEventListener("click", () => openAddMenu(addBtn, dayStr));
+
+    header.append(dateWrap, addBtn);
     col.appendChild(header);
     col.appendChild(buildDayInfo(dayStr));
+    // fixed-time items (weekly commitments + events) sit above the day's tasks
+    const schedule = buildDaySchedule(dayStr, day.getDay());
+    if (schedule) col.appendChild(schedule);
 
     const tasksEl = document.createElement("div");
     tasksEl.className = "cal-tasks";
 
     if (dayTasks.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "cal-empty";
-      empty.textContent = "+ add task";
-      empty.addEventListener("click", () => openTaskModal(null, { fromCalendar: true, date: dayStr }));
-      tasksEl.appendChild(empty);
+      if (!schedule) {
+        const empty = document.createElement("button");
+        empty.type = "button";
+        empty.className = "cal-empty";
+        empty.textContent = "Nothing planned";
+        empty.setAttribute("aria-label", `Nothing planned — add a task or event on ${longLabel}`);
+        empty.setAttribute("aria-haspopup", "menu");
+        empty.addEventListener("click", () => openAddMenu(empty, dayStr));
+        tasksEl.appendChild(empty);
+      }
     } else {
       for (const task of dayTasks) {
         tasksEl.appendChild(buildCalTaskPill(task));
@@ -2408,13 +2539,21 @@ function renderCalendar() {
     col.appendChild(tasksEl);
     calGrid.appendChild(col);
   }
+
+  renderPlannerRail();
+
+  // on narrow screens the week scrolls sideways — start at today, not Monday
+  if (todayCol && calGrid.scrollWidth > calGrid.clientWidth) {
+    calGrid.scrollLeft = todayCol.offsetLeft - calGrid.offsetLeft;
+  }
 }
 
 function buildCalTaskPill(task) {
   const pill = document.createElement("div");
   const todayStr = new Date().toLocaleDateString("en-CA");
-  const isOverdue = task.status !== "done" && task.dueDate && task.dueDate.slice(0, 10) < todayStr;
-  pill.className = `cal-task-pill${task.status === "done" ? " done" : ""}${isOverdue ? " overdue" : ""}`;
+  const isDone = task.status === "done";
+  const isOverdue = !isDone && task.dueDate && task.dueDate.slice(0, 10) < todayStr;
+  pill.className = `cal-task-pill${isDone ? " done" : ""}${isOverdue ? " overdue" : ""}`;
   pill.style.setProperty("--task-color", task.courseColor || "#ccc");
   pill.draggable = true;
   pill.dataset.taskId = task.id;
@@ -2426,17 +2565,18 @@ function buildCalTaskPill(task) {
   });
   pill.addEventListener("dragend", () => pill.classList.remove("dragging"));
 
-  pill.addEventListener("click", (e) => {
-    if (pill.classList.contains("dragging")) return;
-    openTaskModal(task, { fromCalendar: true });
-  });
-
-  const check = document.createElement("div");
-  check.className = `cal-task-check${task.status === "done" ? " checked" : ""}`;
-  check.title = task.status === "done" ? "Mark incomplete" : "Mark complete";
+  // completion toggle: a real button so it works from the keyboard
+  const check = document.createElement("button");
+  check.type = "button";
+  check.className = `cal-task-check${isDone ? " checked" : ""}`;
+  check.setAttribute("aria-pressed", isDone ? "true" : "false");
+  check.setAttribute("aria-label", isDone ? `Mark "${task.title}" incomplete` : `Mark "${task.title}" complete`);
+  check.title = isDone ? "Mark incomplete" : "Mark complete";
+  check.appendChild(icon("check"));
   check.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const newStatus = task.status === "done" ? "pending" : "done";
+    const newStatus = isDone ? "pending" : "done";
+    check.disabled = true;
     try {
       const updated = await api(`/tasks/${task.id}`, {
         method: "PATCH",
@@ -2450,32 +2590,51 @@ function buildCalTaskPill(task) {
       refreshPlanner();
     } catch (err) {
       console.error("failed to toggle task:", err);
+      check.disabled = false;
+      toast(`Couldn't update the task: ${err.message}`, "error");
     }
   });
 
-  const meta = document.createElement("div");
+  // the rest of the pill opens the task for editing
+  const meta = document.createElement("button");
+  meta.type = "button";
   meta.className = "cal-task-meta";
+  meta.addEventListener("click", () => {
+    if (pill.classList.contains("dragging")) return;
+    openTaskModal(task, { fromCalendar: true });
+  });
 
-  const course = document.createElement("div");
+  const course = document.createElement("span");
   course.className = "cal-task-course";
   course.textContent = task.courseName || "";
 
-  const title = document.createElement("div");
+  const title = document.createElement("span");
   title.className = "cal-task-title";
   title.textContent = task.title;
 
   meta.appendChild(course);
   meta.appendChild(title);
 
-  pill.appendChild(check);
-  pill.appendChild(meta);
-
-  if (task.estimatedMinutes) {
-    const est = document.createElement("div");
+  const details = [];
+  if (task.estimatedMinutes) details.push(`~${formatMinutes(task.estimatedMinutes)}`);
+  if (task.pinned) details.push("fixed");
+  if (details.length || isOverdue) {
+    const est = document.createElement("span");
     est.className = "cal-task-est";
-    est.textContent = `~${formatMinutes(task.estimatedMinutes)}`;
+    if (isOverdue) {
+      // overdue is stated in words, not only by colour
+      const flag = document.createElement("span");
+      flag.className = "cal-task-overdue";
+      flag.textContent = "Overdue";
+      est.appendChild(flag);
+      if (details.length) est.appendChild(document.createTextNode(" · "));
+    }
+    est.appendChild(document.createTextNode(details.join(" · ")));
     meta.appendChild(est);
   }
+
+  pill.appendChild(check);
+  pill.appendChild(meta);
 
   return pill;
 }
@@ -2495,6 +2654,7 @@ async function rescheduleTask(taskId, newDate) {
     refreshPlanner();
   } catch (err) {
     console.error("failed to reschedule task:", err);
+    toast(`Couldn't move the task: ${err.message}`, "error");
     // revert by reloading
     await loadCalendar();
   }

@@ -72,40 +72,134 @@ export function stopDocumentPolling() {
   clearTimeout(pollTimer);
 }
 
+const ACCEPTED_EXT = [".pdf", ".txt", ".md"];
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+// document types that are usually about one assessment; only these ask "which one?"
+const SINGLE_ASSESSMENT_TYPES = new Set(["assignment", "rubric", "exam_review", "project_brief", "other"]);
+
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// returns an error message, or null when the file can be uploaded
+function checkFile(file) {
+  const name = file.name.toLowerCase();
+  if (!ACCEPTED_EXT.some(ext => name.endsWith(ext))) return `${file.name} isn't a PDF, .txt or .md file.`;
+  if (file.size > MAX_UPLOAD_BYTES) return `${file.name} is ${formatBytes(file.size)}, over the 10 MB limit.`;
+  if (file.size === 0) return `${file.name} is empty.`;
+  return null;
+}
+
 function buildUploadCard(course) {
-  const fileInput = el("input", { type: "file", id: "doc-file-input", accept: ".pdf,.txt,.md,application/pdf,text/plain,text/markdown" });
+  let chosenFile = null;
+
+  // the input stays in the page (visually hidden) so the drop zone works with
+  // keyboard and screen readers through the native file picker
+  const fileInput = el("input.visually-hidden", {
+    type: "file", id: "doc-file-input",
+    accept: ".pdf,.txt,.md,application/pdf,text/plain,text/markdown",
+  });
+  const dropTitle = el("span.dropzone-title");
+  const dropSub = el("span.dropzone-sub");
+  const clearBtn = el("button.btn.btn-ghost.btn-sm.dropzone-clear.hidden", {
+    type: "button", "aria-label": "Remove the chosen file",
+    onclick: () => setFile(null),
+  }, "Remove");
+  const dropzone = el("label.dropzone", { for: "doc-file-input" },
+    fileInput,
+    el("span.dropzone-icon", { "aria-hidden": "true" }, uploadIcon()),
+    el("span.dropzone-text", dropTitle, dropSub),
+  );
+
   const typeSelect = el("select", { id: "doc-type-select" },
     ...Object.entries(DOC_TYPE_LABELS).map(([v, l]) => el("option", { value: v }, l)));
-  const assessSelect = el("select", { id: "doc-assessment-select" }, el("option", { value: "" }, "— none / several —"));
+  const assessSelect = el("select", { id: "doc-assessment-select", "aria-describedby": "doc-assessment-hint" },
+    el("option", { value: "" }, "Not one in particular"));
+  const assessHint = el("span.field-hint", { id: "doc-assessment-hint" },
+    "Optional. Tells margin which assessment this is about, so it reads it in that context.");
+  const assessField = el("label.upload-assess", "Which assessment?", assessSelect, assessHint);
   const extractBox = el("input", { type: "checkbox", id: "doc-extract-toggle", checked: true });
   const uploadBtn = el("button.btn.btn-primary", { type: "submit" }, "Upload");
   const status = el("p.form-status", { "aria-live": "polite" });
 
+  function setFile(file) {
+    const problem = file ? checkFile(file) : null;
+    if (problem) {
+      status.textContent = problem;
+      fileInput.value = "";
+      return;
+    }
+    chosenFile = file;
+    status.textContent = "";
+    dropzone.classList.toggle("has-file", !!file);
+    clearBtn.classList.toggle("hidden", !file);
+    if (file) {
+      dropTitle.textContent = file.name;
+      dropSub.textContent = `${formatBytes(file.size)} · click to choose a different file`;
+    } else {
+      fileInput.value = "";
+      dropTitle.textContent = "Drop a file here, or click to browse";
+      dropSub.textContent = "PDF, .txt or .md, up to 10 MB";
+    }
+  }
+  setFile(null);
+
+  fileInput.addEventListener("change", () => setFile(fileInput.files[0] || null));
+  // dragenter/leave fire for every child, so count depth to know when the drag really left
+  let dragDepth = 0;
+  dropzone.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; dropzone.classList.add("dragging"); });
+  dropzone.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+  dropzone.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; dropzone.classList.remove("dragging"); } });
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropzone.classList.remove("dragging");
+    const files = [...(e.dataTransfer?.files || [])];
+    if (!files.length) return;
+    if (files.length > 1) toast("One file at a time — using the first one.", "info");
+    setFile(files[0]);
+  });
+
+  let assessmentCount = 0;
+  const syncAssessField = () => {
+    assessField.classList.toggle("hidden", !SINGLE_ASSESSMENT_TYPES.has(typeSelect.value));
+    assessSelect.disabled = assessmentCount === 0;
+    assessHint.textContent = assessmentCount === 0
+      ? "No assessments in this course yet. Uploading a syllabus will add them."
+      : "Optional. Tells margin which assessment this is about, so it reads it in that context.";
+  };
+  typeSelect.addEventListener("change", syncAssessField);
+  syncAssessField();
+
+  // assessments are fetched each time the tab opens, so new ones always appear
   api(`/projects?courseId=${course.id}&light=1`).then(({ projects }) => {
     for (const p of projects) assessSelect.appendChild(el("option", { value: p.id }, p.title));
-  }).catch(() => {});
+    assessmentCount = projects.length;
+    syncAssessField();
+  }).catch(() => {
+    assessHint.textContent = "Couldn't load this course's assessments; you can still upload.";
+  });
 
   const form = el("form.upload-card", {
     onsubmit: async (e) => {
       e.preventDefault();
-      const file = fileInput.files[0];
-      if (!file) { status.textContent = "Choose a file first."; return; }
-      if (file.size > 10 * 1024 * 1024) { status.textContent = "That file is over the 10MB limit."; return; }
+      if (!chosenFile) { status.textContent = "Choose or drop a file first."; return; }
       const fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", chosenFile);
       fd.append("docType", typeSelect.value);
-      if (assessSelect.value) fd.append("assessmentId", assessSelect.value);
+      if (!assessField.classList.contains("hidden") && assessSelect.value) fd.append("assessmentId", assessSelect.value);
       fd.append("extract", extractBox.checked ? "1" : "0");
       fd.append("today", todayISO());
       uploadBtn.disabled = true;
       status.textContent = "Uploading…";
       try {
         await api(`/courses/${course.id}/documents`, { method: "POST", body: fd });
+        setFile(null);
         status.textContent = extractBox.checked
           ? "Uploaded. margin is reading it — you'll review everything before it's added."
           : "Uploaded.";
-        form.reset();
-        extractBox.checked = true;
         await refreshDocList();
       } catch (err) {
         status.textContent = `Upload failed: ${err.message}`;
@@ -116,12 +210,12 @@ function buildUploadCard(course) {
   },
     el("div.upload-card-head",
       el("h3", "Add a course document"),
-      el("p.muted", "Syllabi, assignment briefs, rubrics, review sheets or notes (PDF, .txt or .md, up to 10MB). Nothing is added to your planner until you review it."),
+      el("p.muted", "Syllabi, assignment briefs, rubrics, review sheets or notes. Nothing is added to your planner until you review it."),
     ),
+    el("div.dropzone-row", dropzone, clearBtn),
     el("div.upload-grid",
-      el("label", "File", fileInput),
       el("label", "Type", typeSelect),
-      el("label", "Belongs to", assessSelect),
+      assessField,
     ),
     el("div.upload-actions",
       el("label.toggle-row", extractBox, el("span.toggle-label", "Extract dates, weights and objectives with AI")),
@@ -130,6 +224,22 @@ function buildUploadCard(course) {
     status,
   );
   return form;
+}
+
+function uploadIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "24");
+  svg.setAttribute("height", "24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M12 15V4m0 0L8 8m4-4 4 4M5 14v3a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3");
+  svg.appendChild(path);
+  return svg;
 }
 
 function renderDocList(list, documents) {
